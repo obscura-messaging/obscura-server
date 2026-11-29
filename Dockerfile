@@ -24,7 +24,7 @@ RUN touch src/main.rs
 RUN cargo build --release
 
 # Stage 2: Runtime
-FROM debian:13.7-slim
+FROM debian:13.8-slim
 WORKDIR /app
 
 # Install runtime dependencies
