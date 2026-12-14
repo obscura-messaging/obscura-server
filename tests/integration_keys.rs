@@ -40,11 +40,13 @@ async fn test_upload_replaces_one_time_keys() {
         let pool = app.pool.clone();
         let device_id = user.device_id;
         async move {
-            sqlx::query_scalar::<_, i32>(&format!("SELECT id FROM {table} WHERE device_id = $1 ORDER BY id"))
-                .bind(device_id)
-                .fetch_all(&pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {table} WHERE device_id = $1 ORDER BY id"
+            )))
+            .bind(device_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
         }
     };
     assert_eq!(ids("one_time_pre_keys").await, (40..60).collect::<Vec<_>>(), "the 40 old EC keys are replaced");
@@ -67,12 +69,12 @@ async fn test_upload_leaves_absent_parts_alone() {
         let device_id = user.device_id;
         async move {
             let count = |table: &str| format!("(SELECT COUNT(*) FROM {table} WHERE device_id = $1)");
-            sqlx::query_as::<_, (i32, i32, i64, i64)>(&format!(
+            sqlx::query_as::<_, (i32, i32, i64, i64)>(sqlx::AssertSqlSafe(format!(
                 "SELECT (SELECT MAX(id) FROM signed_pre_keys WHERE device_id = $1), \
                         (SELECT id FROM kyber_last_resort_pre_keys WHERE device_id = $1), {}, {}",
                 count("one_time_pre_keys"),
                 count("kyber_pre_keys")
-            ))
+            )))
             .bind(device_id)
             .fetch_one(&pool)
             .await
