@@ -26,11 +26,9 @@ async fn test_full_system_flow() {
 
     // 1. Setup Shared Configuration
     let mut config = common::get_test_config();
-    // Enable push notifications with a delay to allow coalescing
-    config.notifications.push_delay_secs = 2;
+    // Longer than the test, so no push goes out until step 8 makes it due, however slow the sends are.
+    config.notifications.push_delay_secs = 60;
     config.notifications.worker_interval_secs = std::num::NonZeroU64::new(1).unwrap();
-    // Ensure we can handle the batch size
-    config.messaging.send_batch_limit = std::num::NonZeroUsize::new(100).unwrap();
 
     // 2. Spawn 3 Nodes (A, B, C) sharing the same resources (DB, Redis)
     let app_a = TestApp::spawn_with_workers(config.clone()).await;
@@ -53,6 +51,7 @@ async fn test_full_system_flow() {
     }
 
     // 5. Send 49 Valid Messages + 1 Invalid Device via Node A
+    // A request may target each device only once, so every message needs its own request.
     let mut expected_content = std::collections::HashSet::new();
 
     for i in 0..48 {
@@ -82,7 +81,7 @@ async fn test_full_system_flow() {
     let mut payload = Vec::new();
     request.encode(&mut payload).unwrap();
 
-    // 6. Send Batch via Node A
+    // 6. Send the last message, with the invalid device, via Node A
     let resp = app_a
         .client
         .post(format!("{}/v1/messages", app_a.server_url))
@@ -104,8 +103,12 @@ async fn test_full_system_flow() {
     assert!(response.device_mismatches.is_empty(), "{:?}", response.device_mismatches);
 
     // 8. Verify Push Coalescing
-    // Receiver is offline, so push notification should fire.
-    // We sent 49 valid messages. We expect EXACTLY 1 push notification due to coalescing/debouncing.
+    // The receiver is offline, so a push is queued. However many messages were queued before it comes due,
+    // it must be sent EXACTLY once.
+    assert!(app_a.push_job_scheduled(receiver.device_id).await, "sending should schedule a push");
+    assert!(notification_counts().get(&receiver.device_id).is_none(), "no push should go out before it is due");
+    app_a.make_push_job_due(receiver.device_id).await;
+
     let pushed = app_a
         .wait_until(|| async { notification_counts().get(&receiver.device_id).is_some() }, Duration::from_secs(10))
         .await;
@@ -172,8 +175,7 @@ async fn test_full_system_flow() {
     // ACK the message so the server cancels the scheduled push job.
     ws.send_ack(env.id).await;
 
-    // The worker removes a job only after sending its push, so once the job is gone, any push it sent has
-    // already been counted. A missed cancellation shows up as a second push, with no fixed wait.
+    // This push is not due for a minute, so only the ACK can remove its job in time.
     let removed = app_a
         .wait_until(|| async { !app_a.push_job_scheduled(receiver.device_id).await }, Duration::from_secs(10))
         .await;
