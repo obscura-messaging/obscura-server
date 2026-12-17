@@ -219,6 +219,38 @@ async fn test_push_coalescing() {
     assert_eq!(count, 1, "Expected 1 coalesced notification, got {count}");
 }
 
+/// Pushes are queued per device, so an offline user with two devices gets one on each.
+#[tokio::test]
+async fn test_each_offline_device_gets_its_own_push() {
+    let mut config = common::get_test_config();
+    // Longer than the test, so a push goes out only once the test makes it due.
+    config.notifications.push_delay_secs = 60;
+    config.notifications.worker_interval_secs = std::num::NonZeroU64::new(1).unwrap();
+
+    let app = TestApp::spawn_with_workers(config).await;
+    let sender = app.register_user(&common::generate_username("u_multi_sender")).await;
+    let primary = app.register_user(&common::generate_username("u_multi")).await;
+    let linked = app.link_device(&primary).await;
+    let devices = [primary.device_id, linked.device_id];
+    for device_id in devices {
+        common::insert_push_token(&app.pool, device_id, &format!("token:{device_id}")).await;
+    }
+
+    app.send_messages(&sender.token, &devices.map(|device_id| (device_id, b"msg".as_slice()))).await;
+
+    for device_id in devices {
+        app.make_push_job_due(device_id).await;
+    }
+    // The worker removes a job only after sending its push, so once both are gone, every push is counted.
+    for device_id in devices {
+        let removed =
+            app.wait_until(|| async { !app.push_job_scheduled(device_id).await }, Duration::from_secs(10)).await;
+        assert!(removed, "the push for device {device_id} was never sent");
+        let count = notification_counts().get(&device_id).map_or(0, |c| *c);
+        assert_eq!(count, 1, "Expected 1 push for device {device_id}, got {count}");
+    }
+}
+
 /// Leasing is what stops competing workers from sending the same push twice: of many concurrent leases
 /// for one due job, exactly one may get it.
 #[tokio::test]

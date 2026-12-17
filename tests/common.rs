@@ -642,6 +642,24 @@ impl TestApp {
         score.is_some()
     }
 
+    /// Makes the device's queued push due now, so a test decides when the push can go out instead of
+    /// racing a short delay. Panics if no push is queued.
+    pub(crate) async fn make_push_job_due(&self, device_id: Uuid) {
+        let client = redis::Client::open(self.config.pubsub.url.clone()).unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        // XX only updates an existing job, and CH makes the reply count it.
+        let updated: i64 = redis::cmd("ZADD")
+            .arg(&self.config.notifications.push_queue_key)
+            .arg("XX")
+            .arg("CH")
+            .arg(0)
+            .arg(device_id.to_string())
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(updated, 1, "no push job is queued for device {device_id}");
+    }
+
     pub(crate) async fn assert_message_count(&self, device_id: Uuid, expected: i64) {
         let success = self
             .wait_until(
