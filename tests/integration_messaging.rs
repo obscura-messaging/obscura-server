@@ -138,6 +138,7 @@ async fn test_send_message_recipient_not_found() {
                 message: b"Hello".to_vec(),
             }],
         }],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
@@ -196,6 +197,7 @@ async fn test_message_idempotency() {
                 message: content.clone(),
             }],
         }],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
@@ -268,6 +270,7 @@ async fn test_batch_partial_success() {
                 }],
             },
         ],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
@@ -301,7 +304,7 @@ async fn test_batch_empty() {
     let app = TestApp::spawn().await;
     let user = app.register_user(&common::generate_username("empty")).await;
 
-    let request = proto::SendMessageRequest { recipients: vec![] };
+    let request = proto::SendMessageRequest { recipients: vec![], silent: false };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
 
@@ -344,6 +347,7 @@ async fn test_batch_too_large() {
             user_id: Uuid::new_v4().as_bytes().to_vec(),
             submissions,
         }],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
@@ -471,6 +475,7 @@ async fn test_send_message_invalid_uuid_bytes() {
                 message: b"Hello".to_vec(),
             }],
         }],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();
@@ -528,6 +533,7 @@ async fn test_send_message_missing_payload() {
                 message: Vec::new(), // Missing payload
             }],
         }],
+        silent: false,
     };
     let mut buf = Vec::new();
     request.encode(&mut buf).unwrap();

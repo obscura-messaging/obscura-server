@@ -39,6 +39,7 @@ fn request(recipients: &[(Uuid, &[Uuid])]) -> Vec<u8> {
                     .collect(),
             })
             .collect(),
+        silent: false,
     }
     .encode_to_vec()
 }

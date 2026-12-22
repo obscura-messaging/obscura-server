@@ -516,7 +516,15 @@ impl TestApp {
         self.send_messages(token, &[(device_id, content)]).await;
     }
 
+    pub(crate) async fn send_silent_message(&self, token: &str, device_id: Uuid, content: &[u8]) {
+        self.send_messages_with_silent(token, &[(device_id, content)], true).await;
+    }
+
     pub(crate) async fn send_messages(&self, token: &str, messages: &[(Uuid, &[u8])]) {
+        self.send_messages_with_silent(token, messages, false).await;
+    }
+
+    async fn send_messages_with_silent(&self, token: &str, messages: &[(Uuid, &[u8])], silent: bool) {
         let device_ids: Vec<Uuid> = messages.iter().map(|(id, _)| *id).collect();
         let owners: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id, user_id FROM devices WHERE id = ANY($1)")
             .bind(&device_ids)
@@ -543,7 +551,7 @@ impl TestApp {
             })
             .collect();
 
-        let request = proto::SendMessageRequest { recipients };
+        let request = proto::SendMessageRequest { recipients, silent };
         let mut buf = Vec::new();
         request.encode(&mut buf).unwrap();
 

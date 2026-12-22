@@ -7,6 +7,12 @@ pub enum DeviceEvent {
     Disconnect = 2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFallback {
+    Schedule,
+    Suppress,
+}
+
 #[derive(Debug, Clone)]
 pub struct RealtimeNotification {
     pub device_id: Uuid,

@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use common::{SharedMockPushProvider, TestApp, notification_counts};
 use obscura_server::adapters::push::{PushError, PushProvider};
 use obscura_server::adapters::redis::NotificationRepository;
+use obscura_server::domain::notification::{DeviceEvent, PushFallback};
 use obscura_server::workers::PushNotificationWorker;
 use serde_json::json;
 use std::sync::{
@@ -41,7 +42,7 @@ async fn test_scheduled_push_delivery() {
     let user_id = common::insert_device_with_push_token(&app.pool, "u").await;
 
     // 1. Notify MessageReceived
-    app.notifier.notify(&[user_id], obscura_server::domain::notification::DeviceEvent::MessageReceived).await;
+    app.notifier.notify(&[user_id], DeviceEvent::MessageReceived, PushFallback::Schedule).await;
 
     // 2. Wait for push
     let start = std::time::Instant::now();
@@ -88,6 +89,33 @@ async fn test_push_cancellation_on_ack() {
     let removed =
         app.wait_until(|| async { !app.push_job_scheduled(user.device_id).await }, Duration::from_secs(5)).await;
     assert!(removed, "Push job was not removed from Redis on ACK");
+}
+
+#[tokio::test]
+async fn test_silent_send_suppresses_push_fallback() {
+    common::setup_tracing();
+    let mut config = common::get_test_config();
+    config.notifications.push_delay_secs = 60;
+
+    let app = TestApp::spawn_with_workers(config).await;
+    let user = app.register_user(&common::generate_username("u_silent")).await;
+    let sender = app.register_user(&common::generate_username("u_silent_sender")).await;
+
+    // 1. Connect via WebSocket so we can verify real-time delivery still runs for silent sends.
+    let mut ws = app.connect_ws(&user.token).await;
+    ws.ensure_subscribed().await;
+
+    // 2. Send with silent: true -> delivers over WS, does NOT schedule push fallback.
+    app.send_silent_message(&sender.token, user.device_id, b"typing").await;
+    let env = ws.receive_envelope().await.expect("Silent envelope should still deliver over WebSocket");
+    assert_eq!(env.message, b"typing");
+    assert!(!app.push_job_scheduled(user.device_id).await, "silent send must not schedule a fallback push");
+
+    // 3. Send with silent: false -> schedules push fallback.
+    app.send_message(&sender.token, user.device_id, b"hello").await;
+    let env = ws.receive_envelope().await.expect("Normal envelope missing");
+    assert_eq!(env.message, b"hello");
+    assert!(app.push_job_scheduled(user.device_id).await, "non-silent send should schedule a fallback push");
 }
 
 #[tokio::test]
@@ -203,7 +231,7 @@ async fn test_push_coalescing() {
     let user_id = common::insert_device_with_push_token(&app.pool, "u_coal").await;
 
     for _ in 0..5 {
-        app.notifier.notify(&[user_id], obscura_server::domain::notification::DeviceEvent::MessageReceived).await;
+        app.notifier.notify(&[user_id], DeviceEvent::MessageReceived, PushFallback::Schedule).await;
     }
 
     let sent =
