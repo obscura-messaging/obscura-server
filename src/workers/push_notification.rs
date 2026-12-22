@@ -1,5 +1,6 @@
 use crate::adapters::push::{PushError, PushProvider};
 use crate::config::NotificationConfig;
+use crate::domain::device::PushToken;
 use crate::services::notification_service::NotificationService;
 use crate::services::push_token_service::PushTokenService;
 use opentelemetry::{KeyValue, global, metrics::Counter};
@@ -195,7 +196,7 @@ impl PushNotificationWorker {
                         JobAction::CompleteAndInvalidateToken => {
                             let _ = notification_service.complete_push_job(device_id).await;
                             // Send to cleanup for batch DB deletion
-                            let _ = tx.send(token).await;
+                            let _ = tx.send(token.as_str().to_string()).await;
                         }
                         JobAction::Retry => {}
                     }
@@ -251,7 +252,7 @@ fn record_outcome(metrics: &Metrics, result: &Result<(), PushError>) {
 }
 
 /// The leased devices that have no push token, in lease order.
-fn devices_without_tokens(leased: &[Uuid], tokens: &[(Uuid, String)]) -> Vec<Uuid> {
+fn devices_without_tokens(leased: &[Uuid], tokens: &[(Uuid, PushToken)]) -> Vec<Uuid> {
     let with_tokens: std::collections::HashSet<Uuid> = tokens.iter().map(|(id, _)| *id).collect();
     leased.iter().copied().filter(|id| !with_tokens.contains(id)).collect()
 }
@@ -259,6 +260,7 @@ fn devices_without_tokens(leased: &[Uuid], tokens: &[(Uuid, String)]) -> Vec<Uui
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::device::PushPlatform;
 
     #[test]
     fn test_job_action_for_result() {
@@ -271,7 +273,7 @@ mod tests {
     #[test]
     fn test_devices_without_tokens() {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let tokens = vec![(b, "token-b".to_string())];
+        let tokens = vec![(b, PushToken::parse(PushPlatform::Fcm, "token-b").unwrap())];
         assert_eq!(devices_without_tokens(&[a, b, c], &tokens), vec![a, c]);
         assert_eq!(devices_without_tokens(&[b], &tokens), Vec::<Uuid>::new());
         assert_eq!(devices_without_tokens(&[], &tokens), Vec::<Uuid>::new());

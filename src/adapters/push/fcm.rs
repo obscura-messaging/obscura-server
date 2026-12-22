@@ -1,5 +1,6 @@
 use crate::adapters::push::{PushError, PushProvider};
 use crate::config::FcmCredentials;
+use crate::domain::device::PushToken;
 use async_trait::async_trait;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
@@ -231,7 +232,6 @@ struct FcmMessage {
     token: String,
     data: FcmData,
     android: FcmAndroid,
-    apns: FcmApns,
 }
 
 #[derive(Debug, Serialize)]
@@ -245,34 +245,6 @@ struct FcmAndroid {
     collapse_key: String,
     priority: String,
     ttl: String,
-}
-
-/// APNs configuration for iOS silent push via FCM.
-#[derive(Debug, Serialize)]
-struct FcmApns {
-    headers: FcmApnsHeaders,
-    payload: FcmApnsPayload,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmApnsHeaders {
-    #[serde(rename = "apns-push-type")]
-    push_type: String,
-    #[serde(rename = "apns-priority")]
-    priority: String,
-    #[serde(rename = "apns-collapse-id")]
-    collapse_id: String,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmApnsPayload {
-    aps: FcmAps,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmAps {
-    #[serde(rename = "content-available")]
-    content_available: u8,
 }
 
 impl FcmPushProvider {
@@ -387,14 +359,6 @@ impl FcmPushProvider {
                     priority: "HIGH".to_string(),
                     ttl: ttl_string,
                 },
-                apns: FcmApns {
-                    headers: FcmApnsHeaders {
-                        push_type: "background".to_string(),
-                        priority: "5".to_string(),
-                        collapse_id: "obscura_check".to_string(),
-                    },
-                    payload: FcmApnsPayload { aps: FcmAps { content_available: 1 } },
-                },
             },
         };
 
@@ -419,9 +383,9 @@ impl FcmPushProvider {
 
 #[async_trait]
 impl PushProvider for FcmPushProvider {
-    #[tracing::instrument(level = "debug", skip(self, token), err)]
-    async fn send_push(&self, token: &str) -> Result<(), PushError> {
-        self.send_fcm_message(token).await
+    #[tracing::instrument(level = "debug", skip(self, target), err)]
+    async fn send_push(&self, target: &PushToken) -> Result<(), PushError> {
+        self.send_fcm_message(target.as_str()).await
     }
 }
 
@@ -686,14 +650,6 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
                     priority: "HIGH".to_string(),
                     ttl: "604800s".to_string(),
                 },
-                apns: FcmApns {
-                    headers: FcmApnsHeaders {
-                        push_type: "background".to_string(),
-                        priority: "5".to_string(),
-                        collapse_id: "obscura_check".to_string(),
-                    },
-                    payload: FcmApnsPayload { aps: FcmAps { content_available: 1 } },
-                },
             },
         };
         let json = serde_json::to_value(&req).unwrap();
@@ -704,22 +660,20 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
         assert!(android.get("collapse_key").is_none(), "should use camelCase collapseKey, not snake_case");
         assert_eq!(android["priority"], "HIGH");
         assert_eq!(android["ttl"], "604800s");
-
-        // APNs config for iOS silent push
-        let apns = &json["message"]["apns"];
-        assert_eq!(apns["headers"]["apns-push-type"], "background");
-        assert_eq!(apns["headers"]["apns-priority"], "5");
-        assert_eq!(apns["headers"]["apns-collapse-id"], "obscura_check");
-        assert_eq!(apns["payload"]["aps"]["content-available"], 1);
+        assert!(json["message"].get("apns").is_none(), "iOS pushes use direct APNs, not FCM");
     }
 
     // ── send_fcm_message error-mapping tests ────────────────────────────
+
+    fn fcm_token(raw: &str) -> PushToken {
+        PushToken::parse(crate::domain::device::PushPlatform::Fcm, raw).unwrap()
+    }
 
     #[tokio::test]
     async fn send_push_success_returns_ok() {
         let url = start_mock_fcm(StatusCode::OK, r#"{"name":"projects/test/messages/123"}"#).await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_push(&fcm_token("device_token_abc")).await;
         assert!(result.is_ok());
     }
 
@@ -727,7 +681,7 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
     async fn send_push_429_returns_quota_exceeded() {
         let url = start_mock_fcm(StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#).await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_push(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::QuotaExceeded)));
     }
 
@@ -739,7 +693,7 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
         )
         .await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_push(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::Unregistered)));
     }
 
@@ -747,7 +701,7 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
     async fn send_push_unparseable_error_body_returns_other() {
         let url = start_mock_fcm(StatusCode::BAD_REQUEST, "not json at all").await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_push(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::Other(_))));
     }
 
@@ -841,7 +795,7 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
     #[tokio::test]
     async fn logging_provider_returns_ok() {
         let provider = super::super::LoggingPushProvider;
-        let result = provider.send_push("any_token").await;
+        let result = provider.send_push(&fcm_token("any_token")).await;
         assert!(result.is_ok());
     }
 }

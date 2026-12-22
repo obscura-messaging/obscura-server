@@ -92,6 +92,13 @@ Startup fails on a configuration that cannot work: a value below 1 for an option
 | `--fcm-project-id` | `OBSCURA_FCM_PROJECT_ID` | None | Google Cloud project ID. |
 | `--fcm-credentials-file` | `OBSCURA_FCM_CREDENTIALS_FILE` | None | Service account JSON path. |
 | `--fcm-ttl-secs` | `OBSCURA_FCM_TTL_SECS` | `604800` | Push TTL (7 days). |
+| **Push (APNs)**: set all four credential fields, or none to only log pushes. Partial configuration fails startup. | | | |
+| `--apns-key-id` | `OBSCURA_APNS_KEY_ID` | None | Apple APNs 10-character Key ID. |
+| `--apns-team-id` | `OBSCURA_APNS_TEAM_ID` | None | Apple Developer Team ID. |
+| `--apns-key-file` | `OBSCURA_APNS_KEY_FILE` | None | Path to the APNs `.p8` EC private key PEM file. |
+| `--apns-bundle-id` | `OBSCURA_APNS_BUNDLE_ID` | None | Apple app bundle identifier (`apns-topic`). |
+| `--apns-sandbox` | `OBSCURA_APNS_SANDBOX` | `false` | Use the APNs sandbox endpoint instead of production. |
+| `--apns-ttl-secs` | `OBSCURA_APNS_TTL_SECS` | `604800` | Push TTL (7 days). |
 | **Telemetry** | | | |
 | `--telemetry-otlp-endpoint` | `OBSCURA_TELEMETRY_OTLP_ENDPOINT` | None | OTLP gRPC endpoint for traces, metrics and logs; unset means stdout logs only. |
 | `--telemetry-log-format` | `OBSCURA_TELEMETRY_LOG_FORMAT` | `text` | `text` or `json`. Filter with `RUST_LOG`. |

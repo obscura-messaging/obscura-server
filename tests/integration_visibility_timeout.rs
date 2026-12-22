@@ -27,7 +27,7 @@ struct TransientFailureProvider;
 
 #[async_trait]
 impl PushProvider for TransientFailureProvider {
-    async fn send_push(&self, _token: &str) -> Result<(), PushError> {
+    async fn send_push(&self, _token: &obscura_server::domain::device::PushToken) -> Result<(), PushError> {
         // Simulate a transient network error
         Err(PushError::Other(anyhow::anyhow!("Temporary failure")))
     }
