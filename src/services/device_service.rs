@@ -8,7 +8,7 @@ use crate::domain::crypto::{PublicKey, generate_opaque_token, hash_opaque_token}
 use crate::domain::device::Device;
 use crate::domain::device::DeviceRole;
 use crate::domain::keys::DevicePreKeys;
-use crate::domain::notification::DeviceEvent;
+use crate::domain::notification::{DeviceEvent, PushFallback};
 use crate::error::{AppError, Result};
 use crate::services::auth_service::AuthService;
 use crate::services::key_service::KeyService;
@@ -310,7 +310,7 @@ impl DeviceService {
         self.device_repo.delete(&mut tx, device_id, user_id).await?;
         tx.commit().await?;
 
-        self.notifier.notify(&[device_id], DeviceEvent::Disconnect).await;
+        self.notifier.notify(&[device_id], DeviceEvent::Disconnect, PushFallback::Suppress).await;
 
         tracing::info!("Device deleted");
         self.metrics.devices_deleted.add(1, &[]);
@@ -346,7 +346,7 @@ impl DeviceService {
         let session = self.provision_device(&mut tx, user_id, keys, DeviceRole::Primary).await?;
         tx.commit().await?;
 
-        self.notifier.notify(&deleted, DeviceEvent::Disconnect).await;
+        self.notifier.notify(&deleted, DeviceEvent::Disconnect, PushFallback::Suppress).await;
 
         tracing::info!(devices = deleted.len(), "Account reset and new primary provisioned");
         self.metrics.account_resets.add(1, &[]);

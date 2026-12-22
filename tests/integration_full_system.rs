@@ -73,6 +73,7 @@ async fn test_full_system_flow() {
                 },
             ],
         }],
+        silent: false,
     };
     let mut payload = Vec::new();
     request.encode(&mut payload).unwrap();

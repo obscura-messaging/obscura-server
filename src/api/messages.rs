@@ -1,11 +1,16 @@
 use crate::api::AppState;
 use crate::api::schemas::messaging::parse_send_request;
 use crate::domain::auth::Caller;
+use crate::domain::notification::PushFallback;
 use crate::error::{AppError, Result};
 use crate::proto::obscura::v1 as proto;
 use axum::{body::Bytes, extract::State, http::HeaderMap, response::IntoResponse};
 use prost::Message;
 use uuid::Uuid;
+
+const fn push_fallback_for_request(silent: bool) -> PushFallback {
+    if silent { PushFallback::Suppress } else { PushFallback::Schedule }
+}
 
 /// Sends a batch of encrypted messages.
 ///
@@ -27,10 +32,22 @@ pub(crate) async fn send_messages(
     let request = proto::SendMessageRequest::decode(body)
         .map_err(|e| AppError::BadRequest(format!("Invalid SendMessageRequest protobuf: {e}")))?;
 
+    let push_fallback = push_fallback_for_request(request.silent);
     let batch_limit = state.config.messaging.send_batch_limit.get();
     let recipients = parse_send_request(auth.device_id(), batch_limit, request)?;
 
-    let outcome = state.message_service.send(&auth, idempotency_key, recipients).await?;
+    let outcome = state.message_service.send(&auth, idempotency_key, recipients, push_fallback).await?;
 
     Ok(proto::SendMessageResponse::from(outcome).encode_to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_push_fallback_for_request() {
+        assert_eq!(push_fallback_for_request(false), PushFallback::Schedule);
+        assert_eq!(push_fallback_for_request(true), PushFallback::Suppress);
+    }
 }

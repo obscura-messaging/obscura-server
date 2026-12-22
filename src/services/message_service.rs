@@ -4,7 +4,7 @@ use crate::adapters::redis::RedisCache;
 use crate::domain::auth::Caller;
 use crate::domain::expires_after_days;
 use crate::domain::message::{DeviceMismatch, Message, RecipientSubmissions, SubmissionOutcome};
-use crate::domain::notification::DeviceEvent;
+use crate::domain::notification::{DeviceEvent, PushFallback};
 use crate::error::Result;
 use crate::services::notification_service::NotificationService;
 use opentelemetry::{
@@ -123,13 +123,19 @@ impl MessageService {
     #[tracing::instrument(
         err(level = "warn"),
         skip(self, sender, recipients),
-        fields(sender_user_id = %sender.user_id(), sender_device_id = %sender.device_id(), recipients = recipients.len())
+        fields(
+            sender_user_id = %sender.user_id(),
+            sender_device_id = %sender.device_id(),
+            recipients = recipients.len(),
+            push_fallback = ?push_fallback
+        )
     )]
     pub(crate) async fn send(
         &self,
         sender: &Caller,
         idempotency_key: Uuid,
         recipients: Vec<RecipientSubmissions>,
+        push_fallback: PushFallback,
     ) -> Result<SubmissionOutcome> {
         let (sender_user_id, sender_device_id) = (sender.user_id(), sender.device_id());
         let cache_key = format!("{sender_device_id}:{idempotency_key}");
@@ -170,7 +176,7 @@ impl MessageService {
 
             self.metrics.sent_total.add(inserted.len() as u64, &[KeyValue::new("status", "success")]);
 
-            self.notifier.notify(&inserted, DeviceEvent::MessageReceived).await;
+            self.notifier.notify(&inserted, DeviceEvent::MessageReceived, push_fallback).await;
         }
 
         self.cache_outcome(&cache_key, &plan.outcome).await;
@@ -289,6 +295,7 @@ mod tests {
             10,
             proto::SendMessageRequest {
                 recipients: vec![proto::send_message_request::Recipient { user_id: vec![1, 2], submissions: vec![] }],
+                silent: false,
             },
         )
         .unwrap_err();
@@ -306,6 +313,7 @@ mod tests {
                         message: vec![1],
                     }],
                 }],
+                silent: false,
             },
         )
         .unwrap_err();
@@ -329,6 +337,7 @@ mod tests {
                         },
                     ],
                 }],
+                silent: false,
             },
         )
         .unwrap_err();
@@ -384,6 +393,7 @@ mod tests {
                     }],
                 })
                 .collect(),
+            silent: false,
         };
 
         let parsed = parse_send_request(sender_device, 3, request(3)).expect("a batch exactly at the limit is allowed");

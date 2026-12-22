@@ -28,7 +28,7 @@ mod common;
 
 use common::TestApp;
 use obscura_server::config::Config;
-use obscura_server::domain::notification::DeviceEvent;
+use obscura_server::domain::notification::{DeviceEvent, PushFallback};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -88,7 +88,7 @@ async fn message_survives_a_transient_fetch_failure() {
 
     // Wake the pump while it cannot read. Its fetch times out acquiring a connection, and the
     // notification that woke it is consumed.
-    app.notifier.notify(&[alice.device_id], DeviceEvent::MessageReceived).await;
+    app.notifier.notify(&[alice.device_id], DeviceEvent::MessageReceived, PushFallback::Schedule).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     // Database is healthy again. Alice has NOT reconnected, and nothing else will notify the pump.

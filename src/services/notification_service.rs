@@ -1,6 +1,6 @@
 use crate::adapters::redis::NotificationRepository;
 use crate::config::NotificationConfig;
-use crate::domain::notification::DeviceEvent;
+use crate::domain::notification::{DeviceEvent, PushFallback};
 use dashmap::DashMap;
 use opentelemetry::{
     KeyValue, global,
@@ -133,8 +133,8 @@ impl NotificationService {
         tx.subscribe()
     }
 
-    #[tracing::instrument(skip(self, recipients), fields(count = recipients.len(), event = ?event))]
-    pub async fn notify(&self, recipients: &[Uuid], event: DeviceEvent) {
+    #[tracing::instrument(skip(self, recipients), fields(count = recipients.len(), event = ?event, push_fallback = ?push_fallback))]
+    pub async fn notify(&self, recipients: &[Uuid], event: DeviceEvent, push_fallback: PushFallback) {
         if recipients.is_empty() {
             return;
         }
@@ -148,7 +148,7 @@ impl NotificationService {
         }
 
         // Slow Path: Scheduled Push Fallback
-        if event == DeviceEvent::MessageReceived
+        if should_schedule_push_fallback(event, push_fallback)
             && let Err(e) = self.repo.push_jobs(recipients, self.push_delay_secs).await
         {
             tracing::error!(error = %e, "Failed to batch schedule push notifications");
@@ -189,10 +189,22 @@ impl NotificationService {
     }
 }
 
+fn should_schedule_push_fallback(event: DeviceEvent, push_fallback: PushFallback) -> bool {
+    event == DeviceEvent::MessageReceived && push_fallback == PushFallback::Schedule
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::sync::watch;
+
+    #[test]
+    fn test_should_schedule_push_fallback() {
+        assert!(should_schedule_push_fallback(DeviceEvent::MessageReceived, PushFallback::Schedule));
+        assert!(!should_schedule_push_fallback(DeviceEvent::MessageReceived, PushFallback::Suppress));
+        assert!(!should_schedule_push_fallback(DeviceEvent::Disconnect, PushFallback::Schedule));
+        assert!(!should_schedule_push_fallback(DeviceEvent::Disconnect, PushFallback::Suppress));
+    }
 
     #[tokio::test]
     async fn test_run_cleanup_reclaims_stale_channels() {
