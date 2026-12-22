@@ -169,9 +169,11 @@ impl ApnsPushProvider {
             .map_err(|e| PushError::Other(anyhow::anyhow!("Failed to sign APNs provider JWT: {e}")))
     }
 
-    async fn invalidate_cached_jwt(&self) {
+    async fn invalidate_cached_jwt(&self, failed_jwt: &str) {
         let mut cache = self.token_cache.write().await;
-        *cache = None;
+        if cache.as_ref().is_some_and(|c| c.token == failed_jwt) {
+            *cache = None;
+        }
     }
 
     /// Sends a push notification to a single APNs device token.
@@ -194,7 +196,7 @@ impl ApnsPushProvider {
             .json(&DEFAULT_PAYLOAD)
             .send()
             .await
-            .map_err(|e| PushError::Other(anyhow::anyhow!("APNs request failed: {e}")))?;
+            .map_err(|e| PushError::Other(anyhow::anyhow!("APNs request failed: {}", e.without_url())))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::OK {
@@ -205,7 +207,7 @@ impl ApnsPushProvider {
         let reason = serde_json::from_str::<ApnsErrorResponse>(&body).ok().and_then(|r| r.reason);
 
         if status == reqwest::StatusCode::FORBIDDEN && reason.as_deref() == Some("ExpiredProviderToken") {
-            self.invalidate_cached_jwt().await;
+            self.invalidate_cached_jwt(&jwt).await;
         }
 
         Err(classify_error(status, reason.as_deref(), &body))
