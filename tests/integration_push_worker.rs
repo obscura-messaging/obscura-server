@@ -26,7 +26,7 @@ struct FailingPushProvider;
 
 #[async_trait]
 impl PushProvider for FailingPushProvider {
-    async fn send_push(&self, _token: &str) -> Result<(), PushError> {
+    async fn send_push(&self, _token: &obscura_server::domain::device::PushToken) -> Result<(), PushError> {
         Err(PushError::Unregistered)
     }
 }
@@ -104,7 +104,7 @@ struct MockPushProvider;
 
 #[async_trait]
 impl PushProvider for MockPushProvider {
-    async fn send_push(&self, _token: &str) -> Result<(), PushError> {
+    async fn send_push(&self, _token: &obscura_server::domain::device::PushToken) -> Result<(), PushError> {
         Ok(())
     }
 }

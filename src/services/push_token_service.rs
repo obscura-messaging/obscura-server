@@ -22,14 +22,14 @@ impl PushTokenService {
     /// Returns an error if the database operation fails.
     pub async fn register_token(&self, device_id: Uuid, token: &PushToken) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
-        self.repo.upsert_token(&mut conn, device_id, token.as_str()).await
+        self.repo.upsert_token(&mut conn, device_id, token).await
     }
 
     /// Finds push tokens for a batch of devices.
     ///
     /// # Errors
     /// Returns an error if the database query fails.
-    pub async fn find_tokens_for_devices(&self, device_ids: &[Uuid]) -> Result<Vec<(Uuid, String)>> {
+    pub async fn find_tokens_for_devices(&self, device_ids: &[Uuid]) -> Result<Vec<(Uuid, PushToken)>> {
         let mut conn = self.pool.acquire().await?;
         self.repo.find_tokens_for_devices(&mut conn, device_ids).await
     }
@@ -38,8 +38,8 @@ impl PushTokenService {
     ///
     /// # Errors
     /// Returns an error if the database deletion fails.
-    pub async fn delete_tokens_batch(&self, tokens: &[String]) -> Result<()> {
+    pub async fn delete_tokens_batch(&self, entries: &[(Uuid, String)]) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
-        self.repo.delete_tokens_batch(&mut conn, tokens).await
+        self.repo.delete_tokens_batch(&mut conn, entries).await
     }
 }

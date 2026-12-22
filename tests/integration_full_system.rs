@@ -44,11 +44,7 @@ async fn test_full_system_flow() {
     // 4. Register Push Token for Receiver (so they get offline notifications)
     // We can use the helper or direct SQL. Helper is cleaner if available, but TestApp doesn't expose one.
     // We'll use direct SQL via app_b's pool.
-    {
-        let mut conn = app_b.pool.acquire().await.unwrap();
-        let repo = obscura_server::adapters::database::push_token_repo::PushTokenRepository::new();
-        repo.upsert_token(&mut conn, receiver.device_id, &format!("token:{}", receiver.device_id)).await.unwrap();
-    }
+    common::insert_push_token(&app_b.pool, receiver.device_id, &format!("token:{}", receiver.device_id)).await;
 
     // 5. Send 49 Valid Messages + 1 Invalid Device via Node A
     // A request may target each device only once, so every message needs its own request.

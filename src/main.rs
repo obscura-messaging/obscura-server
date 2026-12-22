@@ -33,16 +33,7 @@ async fn main() -> anyhow::Result<()> {
         let s3_client = obscura_server::initialize_s3_client(&config.storage).await;
 
         // Phase 2: Component Wiring (Pure logic, no side effects)
-        let push_provider: Arc<dyn adapters::push::PushProvider> = if let Some(fcm) = config.fcm.credentials()? {
-            tracing::info!("FCM credentials configured, using real FCM push provider");
-            Arc::new(
-                adapters::push::fcm::FcmPushProvider::new(fcm, config.fcm.ttl_secs)
-                    .context("Failed to initialize FCM push provider. Verify that OBSCURA_FCM_CREDENTIALS_FILE points to a valid service account JSON file")?,
-            )
-        } else {
-            tracing::warn!("FCM credentials not configured, push notifications will be logged but not sent");
-            Arc::new(adapters::push::LoggingPushProvider)
-        };
+        let push_provider = init_push_provider(&config)?;
         let app = AppBuilder::new(config.clone())
             .with_database(pool)
             .with_pubsub(pubsub)
@@ -135,6 +126,33 @@ async fn main() -> anyhow::Result<()> {
 
     // Exit non-zero so the fault is visible to anything reading the exit code, not just the logs.
     worker_fault.map_or(Ok(()), |reason| Err(anyhow::anyhow!(reason)))
+}
+
+/// Wires FCM and APNs push providers independently, falling back to logging for any unconfigured platform.
+fn init_push_provider(config: &Config) -> anyhow::Result<Arc<dyn adapters::push::PushProvider>> {
+    let fcm_provider = if let Some(fcm) = config.fcm.credentials()? {
+        tracing::info!("FCM credentials configured, using real FCM push provider");
+        Some(adapters::push::fcm::FcmPushProvider::new(fcm, config.fcm.ttl_secs).context(
+            "Failed to initialize FCM push provider. Verify that OBSCURA_FCM_CREDENTIALS_FILE points to a valid service account JSON file",
+        )?)
+    } else {
+        tracing::warn!("FCM credentials not configured, FCM push notifications will be logged but not sent");
+        None
+    };
+
+    let apns_provider = if let Some(apns) = config.apns.credentials()? {
+        tracing::info!(sandbox = config.apns.sandbox, "APNs credentials configured, using real APNs push provider");
+        Some(
+            adapters::push::apns::ApnsPushProvider::new(apns, config.apns.sandbox, config.apns.ttl_secs).context(
+                "Failed to initialize APNs push provider. Verify that OBSCURA_APNS_KEY_FILE points to a valid .p8 EC private key PEM file",
+            )?,
+        )
+    } else {
+        tracing::warn!("APNs credentials not configured, APNs push notifications will be logged but not sent");
+        None
+    };
+
+    Ok(Arc::new(adapters::push::RoutingPushProvider::new(fcm_provider, apns_provider)))
 }
 
 /// Waits for the HTTP servers, then the background workers, within one shared `timeout`.

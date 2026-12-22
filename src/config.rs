@@ -14,6 +14,10 @@ pub enum ConfigError {
         "FCM is half configured: {missing} is not set. Set both OBSCURA_FCM_PROJECT_ID and OBSCURA_FCM_CREDENTIALS_FILE, or neither"
     )]
     PartialFcm { missing: &'static str },
+    #[error(
+        "APNs is half configured: {missing} is not set. Set all of OBSCURA_APNS_KEY_ID, OBSCURA_APNS_TEAM_ID, OBSCURA_APNS_KEY_FILE, and OBSCURA_APNS_BUNDLE_ID, or none"
+    )]
+    PartialApns { missing: &'static str },
 }
 
 // Integer types follow what a value is used for: `u32` for limits passed to SQL (each fits the `i64` that
@@ -85,6 +89,9 @@ pub struct Config {
 
     #[command(flatten)]
     pub fcm: FcmConfig,
+
+    #[command(flatten)]
+    pub apns: ApnsConfig,
 }
 
 impl Config {
@@ -108,6 +115,7 @@ impl Config {
             storage: StorageConfig::default(),
             telemetry: TelemetryConfig::default(),
             fcm: FcmConfig::default(),
+            apns: ApnsConfig::default(),
         }
     }
 
@@ -130,6 +138,7 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.attachment.size_limits()?;
         self.fcm.credentials()?;
+        self.apns.credentials()?;
         Ok(())
     }
 }
@@ -871,6 +880,86 @@ impl FcmConfig {
     }
 }
 
+#[derive(Clone, Debug, Args)]
+pub struct ApnsConfig {
+    /// Apple APNs 10-character Key ID
+    #[arg(long = "apns-key-id", env = "OBSCURA_APNS_KEY_ID")]
+    pub key_id: Option<String>,
+
+    /// Apple Developer Team ID
+    #[arg(long = "apns-team-id", env = "OBSCURA_APNS_TEAM_ID")]
+    pub team_id: Option<String>,
+
+    /// Path to the APNs `AuthKey` (.p8) PEM private key file
+    #[arg(long = "apns-key-file", env = "OBSCURA_APNS_KEY_FILE")]
+    pub key_file: Option<String>,
+
+    /// Apple app bundle identifier (`apns-topic`)
+    #[arg(long = "apns-bundle-id", env = "OBSCURA_APNS_BUNDLE_ID")]
+    pub bundle_id: Option<String>,
+
+    /// Use the APNs sandbox endpoint instead of production
+    #[arg(
+        long = "apns-sandbox",
+        id = "APNS_SANDBOX",
+        env = "OBSCURA_APNS_SANDBOX",
+        default_value_t = ApnsConfig::default().sandbox
+    )]
+    pub sandbox: bool,
+
+    /// Time-to-live for APNs push notifications in seconds
+    #[arg(
+        long = "apns-ttl-secs",
+        id = "APNS_TTL_SECS",
+        env = "OBSCURA_APNS_TTL_SECS",
+        default_value_t = ApnsConfig::default().ttl_secs
+    )]
+    pub ttl_secs: u64,
+}
+
+impl Default for ApnsConfig {
+    fn default() -> Self {
+        Self { key_id: None, team_id: None, key_file: None, bundle_id: None, sandbox: false, ttl_secs: 604_800 }
+    }
+}
+
+/// The key, team, private key file, and bundle ID APNs needs to send pushes, all present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApnsCredentials<'a> {
+    pub key_id: &'a str,
+    pub team_id: &'a str,
+    pub key_file: &'a str,
+    pub bundle_id: &'a str,
+}
+
+impl ApnsConfig {
+    /// The APNs credentials, or `None` if APNs is not configured. An empty value counts as unset, so an
+    /// environment variable set to an empty string leaves APNs off.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::PartialApns`] if only a subset of the four values is set.
+    pub fn credentials(&self) -> Result<Option<ApnsCredentials<'_>>, ConfigError> {
+        fn set(value: Option<&str>) -> Option<&str> {
+            value.filter(|s| !s.is_empty())
+        }
+        match (
+            set(self.key_id.as_deref()),
+            set(self.team_id.as_deref()),
+            set(self.key_file.as_deref()),
+            set(self.bundle_id.as_deref()),
+        ) {
+            (Some(key_id), Some(team_id), Some(key_file), Some(bundle_id)) => {
+                Ok(Some(ApnsCredentials { key_id, team_id, key_file, bundle_id }))
+            }
+            (None, None, None, None) => Ok(None),
+            (None, _, _, _) => Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_KEY_ID" }),
+            (_, None, _, _) => Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_TEAM_ID" }),
+            (_, _, None, _) => Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_KEY_FILE" }),
+            (_, _, _, None) => Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_BUNDLE_ID" }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,6 +1053,52 @@ mod tests {
     }
 
     #[test]
+    fn test_apns_credentials_require_all_values_or_none() {
+        let apns =
+            |key_id: Option<&str>, team_id: Option<&str>, key_file: Option<&str>, bundle_id: Option<&str>| ApnsConfig {
+                key_id: key_id.map(String::from),
+                team_id: team_id.map(String::from),
+                key_file: key_file.map(String::from),
+                bundle_id: bundle_id.map(String::from),
+                ..Default::default()
+            };
+
+        assert_eq!(apns(None, None, None, None).credentials().unwrap(), None);
+        assert_eq!(
+            apns(Some(""), Some(""), Some(""), Some("")).credentials().unwrap(),
+            None,
+            "empty values count as unset"
+        );
+        assert_eq!(
+            apns(Some("KEY1234567"), Some("TEAM123456"), Some("/AuthKey.p8"), Some("com.example.app"))
+                .credentials()
+                .unwrap(),
+            Some(ApnsCredentials {
+                key_id: "KEY1234567",
+                team_id: "TEAM123456",
+                key_file: "/AuthKey.p8",
+                bundle_id: "com.example.app",
+            })
+        );
+        assert!(matches!(
+            apns(None, Some("TEAM"), Some("/k.p8"), Some("com.app")).credentials(),
+            Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_KEY_ID" })
+        ));
+        assert!(matches!(
+            apns(Some("KEY"), Some(""), Some("/k.p8"), Some("com.app")).credentials(),
+            Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_TEAM_ID" })
+        ));
+        assert!(matches!(
+            apns(Some("KEY"), Some("TEAM"), None, Some("com.app")).credentials(),
+            Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_KEY_FILE" })
+        ));
+        assert!(matches!(
+            apns(Some("KEY"), Some("TEAM"), Some("/k.p8"), None).credentials(),
+            Err(ConfigError::PartialApns { missing: "OBSCURA_APNS_BUNDLE_ID" })
+        ));
+    }
+
+    #[test]
     #[allow(clippy::panic)]
     fn test_docs_up_to_date() {
         const AT_LEAST_ONE: &str = "At least 1.";
@@ -1000,7 +1135,11 @@ mod tests {
                 let defaults = arg.get_default_values();
                 let expected_default = if defaults.is_empty() {
                     // Special case for boolean flags which default to false in our docs
-                    if arg.get_id() == "STORAGE_FORCE_PATH_STYLE" { "false".to_string() } else { "None".to_string() }
+                    if matches!(arg.get_id().as_str(), "STORAGE_FORCE_PATH_STYLE" | "APNS_SANDBOX") {
+                        "false".to_string()
+                    } else {
+                        "None".to_string()
+                    }
                 } else {
                     defaults.iter().map(|v| v.to_string_lossy()).collect::<Vec<_>>().join(",")
                 };

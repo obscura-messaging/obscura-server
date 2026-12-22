@@ -81,8 +81,8 @@ pub struct SharedMockPushProvider;
 
 #[async_trait]
 impl PushProvider for SharedMockPushProvider {
-    async fn send_push(&self, token: &str) -> Result<(), PushError> {
-        if let Some(user_id_str) = token.strip_prefix("token:")
+    async fn send_push(&self, token: &obscura_server::domain::device::PushToken) -> Result<(), PushError> {
+        if let Some(user_id_str) = token.as_str().strip_prefix("token:")
             && let Ok(user_id) = Uuid::parse_str(user_id_str)
         {
             *notification_counts().entry(user_id).or_insert(0) += 1;
@@ -189,8 +189,11 @@ pub async fn insert_device(pool: &PgPool, username_prefix: &str) -> Uuid {
 
 pub async fn insert_push_token(pool: &PgPool, device_id: Uuid, token: &str) {
     let mut conn = pool.acquire().await.unwrap();
+    let parsed =
+        obscura_server::domain::device::PushToken::parse(obscura_server::domain::device::PushPlatform::Fcm, token)
+            .unwrap();
     adapters::database::push_token_repo::PushTokenRepository::new()
-        .upsert_token(&mut conn, device_id, token)
+        .upsert_token(&mut conn, device_id, &parsed)
         .await
         .unwrap();
 }

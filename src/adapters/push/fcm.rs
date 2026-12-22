@@ -1,6 +1,6 @@
-use crate::adapters::push::{PushError, PushProvider};
+use crate::adapters::push::PushError;
 use crate::config::FcmCredentials;
-use async_trait::async_trait;
+use crate::domain::device::FcmToken;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -231,7 +231,6 @@ struct FcmMessage {
     token: String,
     data: FcmData,
     android: FcmAndroid,
-    apns: FcmApns,
 }
 
 #[derive(Debug, Serialize)]
@@ -245,34 +244,6 @@ struct FcmAndroid {
     collapse_key: String,
     priority: String,
     ttl: String,
-}
-
-/// APNs configuration for iOS silent push via FCM.
-#[derive(Debug, Serialize)]
-struct FcmApns {
-    headers: FcmApnsHeaders,
-    payload: FcmApnsPayload,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmApnsHeaders {
-    #[serde(rename = "apns-push-type")]
-    push_type: String,
-    #[serde(rename = "apns-priority")]
-    priority: String,
-    #[serde(rename = "apns-collapse-id")]
-    collapse_id: String,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmApnsPayload {
-    aps: FcmAps,
-}
-
-#[derive(Debug, Serialize)]
-struct FcmAps {
-    #[serde(rename = "content-available")]
-    content_available: u8,
 }
 
 impl FcmPushProvider {
@@ -370,8 +341,11 @@ impl FcmPushProvider {
     }
 
     /// Sends a data-only push notification via the FCM HTTP v1 API.
-    #[tracing::instrument(level = "debug", skip(self, device_token), err)]
-    async fn send_fcm_message(&self, device_token: &str) -> Result<(), PushError> {
+    ///
+    /// # Errors
+    /// Returns `PushError::Unregistered` if the token is invalid and should be deleted.
+    #[tracing::instrument(level = "debug", skip(self, token), err)]
+    pub async fn send_fcm(&self, token: &FcmToken) -> Result<(), PushError> {
         let access_token = self.get_access_token().await?;
 
         let url = format!("{}/v1/projects/{}/messages:send", self.fcm_base_url, self.project_id);
@@ -380,20 +354,12 @@ impl FcmPushProvider {
 
         let body = FcmRequest {
             message: FcmMessage {
-                token: device_token.to_string(),
+                token: token.as_str().to_string(),
                 data: FcmData { action: "check".to_string() },
                 android: FcmAndroid {
                     collapse_key: "obscura_check".to_string(),
                     priority: "HIGH".to_string(),
                     ttl: ttl_string,
-                },
-                apns: FcmApns {
-                    headers: FcmApnsHeaders {
-                        push_type: "background".to_string(),
-                        priority: "5".to_string(),
-                        collapse_id: "obscura_check".to_string(),
-                    },
-                    payload: FcmApnsPayload { aps: FcmAps { content_available: 1 } },
                 },
             },
         };
@@ -417,16 +383,8 @@ impl FcmPushProvider {
     }
 }
 
-#[async_trait]
-impl PushProvider for FcmPushProvider {
-    #[tracing::instrument(level = "debug", skip(self, token), err)]
-    async fn send_push(&self, token: &str) -> Result<(), PushError> {
-        self.send_fcm_message(token).await
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use axum::Router;
     use axum::http::StatusCode;
@@ -468,7 +426,7 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
     /// Creates an `FcmPushProvider` whose HTTP traffic is routed to a local
     /// mock server and whose token cache is pre-populated so no real `OAuth2`
     /// exchange is needed.
-    fn mock_provider(fcm_base_url: &str) -> FcmPushProvider {
+    pub(in crate::adapters::push) fn mock_provider(fcm_base_url: &str) -> FcmPushProvider {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         FcmPushProvider {
             project_id: "test-project".to_string(),
@@ -686,14 +644,6 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
                     priority: "HIGH".to_string(),
                     ttl: "604800s".to_string(),
                 },
-                apns: FcmApns {
-                    headers: FcmApnsHeaders {
-                        push_type: "background".to_string(),
-                        priority: "5".to_string(),
-                        collapse_id: "obscura_check".to_string(),
-                    },
-                    payload: FcmApnsPayload { aps: FcmAps { content_available: 1 } },
-                },
             },
         };
         let json = serde_json::to_value(&req).unwrap();
@@ -704,50 +654,48 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
         assert!(android.get("collapse_key").is_none(), "should use camelCase collapseKey, not snake_case");
         assert_eq!(android["priority"], "HIGH");
         assert_eq!(android["ttl"], "604800s");
-
-        // APNs config for iOS silent push
-        let apns = &json["message"]["apns"];
-        assert_eq!(apns["headers"]["apns-push-type"], "background");
-        assert_eq!(apns["headers"]["apns-priority"], "5");
-        assert_eq!(apns["headers"]["apns-collapse-id"], "obscura_check");
-        assert_eq!(apns["payload"]["aps"]["content-available"], 1);
+        assert!(json["message"].get("apns").is_none(), "iOS pushes use direct APNs, not FCM");
     }
 
-    // ── send_fcm_message error-mapping tests ────────────────────────────
+    // ── send_fcm error-mapping tests ────────────────────────────────────
+
+    fn fcm_token(raw: &str) -> FcmToken {
+        FcmToken::parse(raw).unwrap()
+    }
 
     #[tokio::test]
-    async fn send_push_success_returns_ok() {
+    async fn send_fcm_success_returns_ok() {
         let url = start_mock_fcm(StatusCode::OK, r#"{"name":"projects/test/messages/123"}"#).await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_fcm(&fcm_token("device_token_abc")).await;
         assert!(result.is_ok());
     }
 
     #[tokio::test]
-    async fn send_push_429_returns_quota_exceeded() {
+    async fn send_fcm_429_returns_quota_exceeded() {
         let url = start_mock_fcm(StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#).await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_fcm(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::QuotaExceeded)));
     }
 
     #[tokio::test]
-    async fn send_push_body_unregistered_detail_returns_unregistered() {
+    async fn send_fcm_body_unregistered_detail_returns_unregistered() {
         let url = start_mock_fcm(
             StatusCode::BAD_REQUEST,
             r#"{"error":{"status":"INVALID_ARGUMENT","details":[{"errorCode":"UNREGISTERED"}]}}"#,
         )
         .await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_fcm(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::Unregistered)));
     }
 
     #[tokio::test]
-    async fn send_push_unparseable_error_body_returns_other() {
+    async fn send_fcm_unparseable_error_body_returns_other() {
         let url = start_mock_fcm(StatusCode::BAD_REQUEST, "not json at all").await;
         let provider = mock_provider(&url);
-        let result = provider.send_push("device_token_abc").await;
+        let result = provider.send_fcm(&fcm_token("device_token_abc")).await;
         assert!(matches!(result, Err(PushError::Other(_))));
     }
 
@@ -834,14 +782,5 @@ wxOWCSTHCchvQGrMpJlCSygGPUKmT/nl464SFJsQcyZLhrwKKW8=\n\
         assert_eq!(provider.project_id, "my-project-123");
         assert_eq!(provider.client_email, "test@sa.iam.gserviceaccount.com");
         assert_eq!(provider.ttl_secs, 604_800);
-    }
-
-    // ── LoggingPushProvider test ────────────────────────────────────────
-
-    #[tokio::test]
-    async fn logging_provider_returns_ok() {
-        let provider = super::super::LoggingPushProvider;
-        let result = provider.send_push("any_token").await;
-        assert!(result.is_ok());
     }
 }

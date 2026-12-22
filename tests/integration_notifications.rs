@@ -292,7 +292,7 @@ impl GatedPushProvider {
 
 #[async_trait]
 impl PushProvider for GatedPushProvider {
-    async fn send_push(&self, _token: &str) -> Result<(), PushError> {
+    async fn send_push(&self, _token: &obscura_server::domain::device::PushToken) -> Result<(), PushError> {
         let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(current, Ordering::SeqCst);
         self.gate.acquire().await.expect("gate closed").forget();
@@ -303,7 +303,7 @@ impl PushProvider for GatedPushProvider {
 }
 
 /// Runs one pass of the worker. A pass that waits for a permit instead of returning is a failure.
-async fn process_due_jobs(worker: &PushNotificationWorker, invalid_token_tx: &mpsc::Sender<String>) {
+async fn process_due_jobs(worker: &PushNotificationWorker, invalid_token_tx: &mpsc::Sender<(uuid::Uuid, String)>) {
     tokio::time::timeout(Duration::from_secs(5), worker.process_due_jobs(invalid_token_tx.clone()))
         .await
         .expect("process_due_jobs blocked waiting for a permit")
@@ -394,7 +394,8 @@ async fn test_register_push_token() {
 
     let token = "test_fcm_token_123";
     let payload = json!({
-        "token": token
+        "token": token,
+        "platform": "fcm"
     });
 
     let resp = app
@@ -408,33 +409,37 @@ async fn test_register_push_token() {
 
     assert_eq!(resp.status(), 204);
 
-    let stored_token: String = sqlx::query_scalar("SELECT token FROM push_tokens WHERE device_id = $1")
-        .bind(user.device_id)
-        .fetch_one(&app.pool)
-        .await
-        .unwrap();
+    let (stored_token, stored_platform): (String, String) =
+        sqlx::query_as("SELECT token, platform FROM push_tokens WHERE device_id = $1")
+            .bind(user.device_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
 
     assert_eq!(stored_token, token);
+    assert_eq!(stored_platform, "fcm");
 
-    let new_token = "updated_fcm_token_456";
+    let apns_token_upper = "AABBCCDD".repeat(8);
     let resp = app
         .client
         .put(format!("{}/v1/push-token", app.server_url))
         .header("Authorization", format!("Bearer {}", user.token))
-        .json(&json!({ "token": new_token }))
+        .json(&json!({ "token": apns_token_upper, "platform": "apns" }))
         .send()
         .await
         .unwrap();
 
     assert_eq!(resp.status(), 204);
 
-    let stored_token: String = sqlx::query_scalar("SELECT token FROM push_tokens WHERE device_id = $1")
-        .bind(user.device_id)
-        .fetch_one(&app.pool)
-        .await
-        .unwrap();
+    let (stored_token, stored_platform): (String, String) =
+        sqlx::query_as("SELECT token, platform FROM push_tokens WHERE device_id = $1")
+            .bind(user.device_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
 
-    assert_eq!(stored_token, new_token);
+    assert_eq!(stored_token, apns_token_upper.to_ascii_lowercase());
+    assert_eq!(stored_platform, "apns");
 }
 
 #[tokio::test]
@@ -444,7 +449,7 @@ async fn test_register_push_token_unauthorized() {
     let resp = app
         .client
         .put(format!("{}/v1/push-token", app.server_url))
-        .json(&json!({ "token": "some_token" }))
+        .json(&json!({ "token": "some_token", "platform": "fcm" }))
         .send()
         .await
         .unwrap();

@@ -1135,11 +1135,15 @@ components:
 
     RegisterPushTokenRequest:
       type: object
-      required: [token]
+      required: [token, platform]
       properties:
         token:
           type: string
-          description: FCM or APNS device token.
+          description: FCM registration token or hex-encoded APNs device token.
+        platform:
+          type: string
+          enum: [fcm, apns]
+          description: Push notification delivery platform.
 
     RegistrationRequest:
       type: object
