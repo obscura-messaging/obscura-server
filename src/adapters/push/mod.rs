@@ -1,6 +1,7 @@
+use crate::adapters::push::apns::ApnsPushProvider;
+use crate::adapters::push::fcm::FcmPushProvider;
 use crate::domain::device::{PushPlatform, PushToken};
 use async_trait::async_trait;
-use std::sync::Arc;
 use thiserror::Error;
 
 pub mod apns;
@@ -25,29 +26,17 @@ pub trait PushProvider: Send + Sync + std::fmt::Debug {
     async fn send_push(&self, target: &PushToken) -> Result<(), PushError>;
 }
 
-/// A no-op push provider that logs instead of sending real notifications.
-/// Used when credentials for a push platform are not configured.
-#[derive(Debug)]
-pub struct LoggingPushProvider;
-
-#[async_trait]
-impl PushProvider for LoggingPushProvider {
-    async fn send_push(&self, target: &PushToken) -> Result<(), PushError> {
-        tracing::warn!(platform = target.platform().as_str(), "Push notification not sent: provider is not configured");
-        Ok(())
-    }
-}
-
-/// Routes push notifications to the provider matching the target's platform.
+/// Routes push notifications to the typed provider matching the target's platform.
+/// Unconfigured platforms log a warning and succeed without sending.
 #[derive(Debug)]
 pub struct RoutingPushProvider {
-    fcm: Arc<dyn PushProvider>,
-    apns: Arc<dyn PushProvider>,
+    fcm: Option<FcmPushProvider>,
+    apns: Option<ApnsPushProvider>,
 }
 
 impl RoutingPushProvider {
     #[must_use]
-    pub fn new(fcm: Arc<dyn PushProvider>, apns: Arc<dyn PushProvider>) -> Self {
+    pub const fn new(fcm: Option<FcmPushProvider>, apns: Option<ApnsPushProvider>) -> Self {
         Self { fcm, apns }
     }
 }
@@ -55,9 +44,29 @@ impl RoutingPushProvider {
 #[async_trait]
 impl PushProvider for RoutingPushProvider {
     async fn send_push(&self, target: &PushToken) -> Result<(), PushError> {
-        match target.platform() {
-            PushPlatform::Fcm => self.fcm.send_push(target).await,
-            PushPlatform::Apns => self.apns.send_push(target).await,
+        match target {
+            PushToken::Fcm(token) => {
+                if let Some(provider) = &self.fcm {
+                    provider.send_fcm(token).await
+                } else {
+                    tracing::warn!(
+                        platform = PushPlatform::Fcm.as_str(),
+                        "Push notification not sent: provider is not configured"
+                    );
+                    Ok(())
+                }
+            }
+            PushToken::Apns(token) => {
+                if let Some(provider) = &self.apns {
+                    provider.send_apns(token).await
+                } else {
+                    tracing::warn!(
+                        platform = PushPlatform::Apns.as_str(),
+                        "Push notification not sent: provider is not configured"
+                    );
+                    Ok(())
+                }
+            }
         }
     }
 }
@@ -65,39 +74,60 @@ impl PushProvider for RoutingPushProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[derive(Debug, Default)]
-    struct CountingProvider {
-        calls: AtomicUsize,
-    }
-
-    #[async_trait]
-    impl PushProvider for CountingProvider {
-        async fn send_push(&self, _target: &PushToken) -> Result<(), PushError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
+    async fn start_counting_server(path: &'static str) -> (String, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        let app = Router::new().route(
+            path,
+            post(move || {
+                let calls = Arc::clone(&calls_clone);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        (format!("http://{addr}"), calls)
     }
 
     #[tokio::test]
     async fn routing_provider_dispatches_by_platform() {
-        let fcm = Arc::new(CountingProvider::default());
-        let apns = Arc::new(CountingProvider::default());
+        let (fcm_url, fcm_calls) = start_counting_server("/v1/projects/{project_id}/messages:send").await;
+        let (apns_url, apns_calls) = start_counting_server("/3/device/{device_token}").await;
+
         let router = RoutingPushProvider::new(
-            Arc::clone(&fcm) as Arc<dyn PushProvider>,
-            Arc::clone(&apns) as Arc<dyn PushProvider>,
+            Some(fcm::tests::mock_provider(&fcm_url)),
+            Some(apns::tests::mock_provider(&apns_url)),
         );
 
         let fcm_token = PushToken::parse(PushPlatform::Fcm, "fcm-token-123").unwrap();
         let apns_token = PushToken::parse(PushPlatform::Apns, &"ab".repeat(32)).unwrap();
 
         router.send_push(&fcm_token).await.unwrap();
-        assert_eq!(fcm.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(apns.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fcm_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(apns_calls.load(Ordering::SeqCst), 0);
 
         router.send_push(&apns_token).await.unwrap();
-        assert_eq!(fcm.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(apns.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fcm_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(apns_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn routing_provider_unconfigured_platforms_return_ok() {
+        let router = RoutingPushProvider::new(None, None);
+        let fcm_token = PushToken::parse(PushPlatform::Fcm, "fcm-token-123").unwrap();
+        let apns_token = PushToken::parse(PushPlatform::Apns, &"ab".repeat(32)).unwrap();
+
+        assert!(router.send_push(&fcm_token).await.is_ok());
+        assert!(router.send_push(&apns_token).await.is_ok());
     }
 }

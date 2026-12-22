@@ -1,6 +1,6 @@
 use crate::adapters::push::{PushError, PushProvider};
 use crate::config::NotificationConfig;
-use crate::domain::device::PushToken;
+use crate::domain::device::{PushPlatform, PushToken};
 use crate::services::notification_service::NotificationService;
 use crate::services::push_token_service::PushTokenService;
 use opentelemetry::{KeyValue, global, metrics::Counter};
@@ -78,7 +78,7 @@ impl PushNotificationWorker {
         let mut cleanup_interval =
             tokio::time::interval(Duration::from_secs(self.invalid_token_cleanup_interval_secs.get()));
         let (invalid_token_tx, mut invalid_token_rx) =
-            mpsc::channel::<String>(self.invalid_token_cleanup_channel_capacity.get());
+            mpsc::channel::<(Uuid, String)>(self.invalid_token_cleanup_channel_capacity.get());
 
         let mut cleanup_batch = Vec::new();
 
@@ -123,7 +123,7 @@ impl PushNotificationWorker {
     }
 
     #[tracing::instrument(level = "debug", skip(push_token_service, batch))]
-    async fn flush_invalid_tokens(push_token_service: &PushTokenService, batch: &mut Vec<String>) {
+    async fn flush_invalid_tokens(push_token_service: &PushTokenService, batch: &mut Vec<(Uuid, String)>) {
         if batch.is_empty() {
             return;
         }
@@ -142,7 +142,7 @@ impl PushNotificationWorker {
     /// # Errors
     /// Returns an error if the scheduler or database operation fails.
     #[tracing::instrument(level = "debug", skip(self, invalid_token_tx), name = "process_due_jobs", err)]
-    pub async fn process_due_jobs(&self, invalid_token_tx: mpsc::Sender<String>) -> anyhow::Result<()> {
+    pub async fn process_due_jobs(&self, invalid_token_tx: mpsc::Sender<(Uuid, String)>) -> anyhow::Result<()> {
         let available = self.semaphore.available_permits();
         if available == 0 {
             return Ok(());
@@ -188,7 +188,7 @@ impl PushNotificationWorker {
                     let _permit = permit;
 
                     let result = provider.send_push(&token).await;
-                    record_outcome(&metrics, &result);
+                    record_outcome(&metrics, token.platform(), &result);
                     match JobAction::for_result(&result) {
                         JobAction::Complete => {
                             let _ = notification_service.complete_push_job(device_id).await;
@@ -196,7 +196,7 @@ impl PushNotificationWorker {
                         JobAction::CompleteAndInvalidateToken => {
                             let _ = notification_service.complete_push_job(device_id).await;
                             // Send to cleanup for batch DB deletion
-                            let _ = tx.send(token.as_str().to_string()).await;
+                            let _ = tx.send((device_id, token.as_str().to_string())).await;
                         }
                         JobAction::Retry => {}
                     }
@@ -230,23 +230,27 @@ impl JobAction {
     }
 }
 
-fn record_outcome(metrics: &Metrics, result: &Result<(), PushError>) {
+fn record_outcome(metrics: &Metrics, platform: PushPlatform, result: &Result<(), PushError>) {
+    let platform_kv = KeyValue::new("platform", platform.as_str());
     match result {
         Ok(()) => {
-            tracing::debug!("Push notification sent successfully");
-            metrics.sent.add(1, &[]);
+            tracing::debug!(platform = platform.as_str(), "Push notification sent successfully");
+            metrics.sent.add(1, &[platform_kv]);
         }
         Err(PushError::Unregistered) => {
-            tracing::info!("Token unregistered, reporting to invalid token cleanup");
-            metrics.invalidated_tokens.add(1, &[]);
+            tracing::info!(platform = platform.as_str(), "Token unregistered, reporting to invalid token cleanup");
+            metrics.invalidated_tokens.add(1, &[platform_kv]);
         }
         Err(PushError::QuotaExceeded) => {
-            tracing::warn!("Push quota exceeded, allowing visibility timeout to trigger retry");
-            metrics.errors.add(1, &[KeyValue::new("reason", "quota_exceeded")]);
+            tracing::warn!(
+                platform = platform.as_str(),
+                "Push quota exceeded, allowing visibility timeout to trigger retry"
+            );
+            metrics.errors.add(1, &[platform_kv, KeyValue::new("reason", "quota_exceeded")]);
         }
         Err(PushError::Other(e)) => {
-            tracing::error!(error = %e, "Failed to send push notification, will retry");
-            metrics.errors.add(1, &[KeyValue::new("reason", "other")]);
+            tracing::error!(platform = platform.as_str(), error = %e, "Failed to send push notification, will retry");
+            metrics.errors.add(1, &[platform_kv, KeyValue::new("reason", "other")]);
         }
     }
 }
@@ -260,7 +264,6 @@ fn devices_without_tokens(leased: &[Uuid], tokens: &[(Uuid, PushToken)]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::device::PushPlatform;
 
     #[test]
     fn test_job_action_for_result() {

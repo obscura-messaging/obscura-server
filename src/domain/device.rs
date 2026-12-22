@@ -59,61 +59,106 @@ impl TryFrom<&str> for PushPlatform {
     }
 }
 
-/// Validated push notification token and platform for a device.
+/// Validated Firebase Cloud Messaging (FCM) device token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushToken {
-    platform: PushPlatform,
-    token: String,
-}
+pub struct FcmToken(String);
 
-impl PushToken {
-    /// Minimum hex length for an APNs device token (32 bytes = 64 hex chars).
-    const APNS_MIN_HEX_LEN: usize = 64;
-    /// Maximum hex length for an APNs device token (100 bytes = 200 hex chars).
-    const APNS_MAX_HEX_LEN: usize = 200;
+impl FcmToken {
+    const MAX_LEN: usize = 4096;
 
-    /// Parses and validates a push token string for the given platform.
+    /// Parses and validates an FCM token.
     ///
     /// # Errors
-    /// Returns an error if the trimmed token is empty, exceeds 4096 bytes, or (for APNs)
-    /// is not an even-length ASCII hex string between 64 and 200 characters.
-    pub fn parse(platform: PushPlatform, raw: &str) -> Result<Self, String> {
+    /// Returns an error if the trimmed token is empty or exceeds 4096 characters.
+    pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err("Token cannot be empty".into());
         }
-        if trimmed.len() > 4096 {
-            return Err("Token is too long (max 4096 characters)".into());
+        if trimmed.len() > Self::MAX_LEN {
+            return Err(format!("Token is too long (max {} characters)", Self::MAX_LEN));
         }
-
-        let token = match platform {
-            PushPlatform::Fcm => trimmed.to_string(),
-            PushPlatform::Apns => {
-                if !(Self::APNS_MIN_HEX_LEN..=Self::APNS_MAX_HEX_LEN).contains(&trimmed.len()) {
-                    return Err(format!(
-                        "APNs token must be between {} and {} hex characters",
-                        Self::APNS_MIN_HEX_LEN,
-                        Self::APNS_MAX_HEX_LEN
-                    ));
-                }
-                if !trimmed.len().is_multiple_of(2) || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err("APNs token must be an even-length hexadecimal string".into());
-                }
-                trimmed.to_ascii_lowercase()
-            }
-        };
-
-        Ok(Self { platform, token })
-    }
-
-    #[must_use]
-    pub const fn platform(&self) -> PushPlatform {
-        self.platform
+        Ok(Self(trimmed.to_string()))
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.token
+        &self.0
+    }
+}
+
+/// Validated Apple Push Notification service (APNs) hex-encoded device token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApnsToken(String);
+
+impl ApnsToken {
+    /// Minimum hex length for an APNs device token (32 bytes = 64 hex chars).
+    const MIN_HEX_LEN: usize = 64;
+    /// Maximum hex length for an APNs device token (100 bytes = 200 hex chars).
+    const MAX_HEX_LEN: usize = 200;
+
+    /// Parses, validates, and lowercases an APNs device token.
+    ///
+    /// # Errors
+    /// Returns an error if the trimmed token is empty or is not an even-length
+    /// ASCII hex string between 64 and 200 characters.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Token cannot be empty".into());
+        }
+        if !(Self::MIN_HEX_LEN..=Self::MAX_HEX_LEN).contains(&trimmed.len()) {
+            return Err(format!(
+                "APNs token must be between {} and {} hex characters",
+                Self::MIN_HEX_LEN,
+                Self::MAX_HEX_LEN
+            ));
+        }
+        if !trimmed.len().is_multiple_of(2) || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("APNs token must be an even-length hexadecimal string".into());
+        }
+        Ok(Self(trimmed.to_ascii_lowercase()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated push notification token paired with its delivery platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushToken {
+    Fcm(FcmToken),
+    Apns(ApnsToken),
+}
+
+impl PushToken {
+    /// Parses and validates a push token string for the given platform.
+    ///
+    /// # Errors
+    /// Returns an error if the token fails validation for `platform`.
+    pub fn parse(platform: PushPlatform, raw: &str) -> Result<Self, String> {
+        match platform {
+            PushPlatform::Fcm => FcmToken::parse(raw).map(Self::Fcm),
+            PushPlatform::Apns => ApnsToken::parse(raw).map(Self::Apns),
+        }
+    }
+
+    #[must_use]
+    pub const fn platform(&self) -> PushPlatform {
+        match self {
+            Self::Fcm(_) => PushPlatform::Fcm,
+            Self::Apns(_) => PushPlatform::Apns,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Fcm(token) => token.as_str(),
+            Self::Apns(token) => token.as_str(),
+        }
     }
 }
 
@@ -148,23 +193,38 @@ mod tests {
     }
 
     #[test]
+    fn fcm_token_validation() {
+        let parsed = PushToken::parse(PushPlatform::Fcm, "  fcm-token-123  ").unwrap();
+        assert!(matches!(&parsed, PushToken::Fcm(t) if t.as_str() == "fcm-token-123"));
+        assert_eq!(parsed.platform(), PushPlatform::Fcm);
+        assert_eq!(parsed.as_str(), "fcm-token-123");
+
+        assert!(FcmToken::parse("   ").is_err());
+        assert!(FcmToken::parse(&"a".repeat(4096)).is_ok());
+        assert!(FcmToken::parse(&"a".repeat(4097)).is_err());
+    }
+
+    #[test]
     fn apns_token_validation_and_normalization() {
         let upper = "0123456789ABCDEF".repeat(4);
         let parsed = PushToken::parse(PushPlatform::Apns, &format!("  {upper}  ")).unwrap();
+        assert!(matches!(&parsed, PushToken::Apns(t) if t.as_str() == upper.to_ascii_lowercase()));
         assert_eq!(parsed.platform(), PushPlatform::Apns);
         assert_eq!(parsed.as_str(), upper.to_ascii_lowercase());
 
         // Max length (200 hex chars) is accepted
         let max_hex = "ab".repeat(100);
-        assert!(PushToken::parse(PushPlatform::Apns, &max_hex).is_ok());
+        assert!(ApnsToken::parse(&max_hex).is_ok());
 
+        // Empty
+        assert!(ApnsToken::parse("   ").is_err());
         // Too short (< 64)
-        assert!(PushToken::parse(PushPlatform::Apns, &"ab".repeat(31)).is_err());
+        assert!(ApnsToken::parse(&"ab".repeat(31)).is_err());
         // Too long (> 200)
-        assert!(PushToken::parse(PushPlatform::Apns, &"ab".repeat(101)).is_err());
+        assert!(ApnsToken::parse(&"ab".repeat(101)).is_err());
         // Odd length
-        assert!(PushToken::parse(PushPlatform::Apns, &format!("{}a", "ab".repeat(32))).is_err());
+        assert!(ApnsToken::parse(&format!("{}a", "ab".repeat(32))).is_err());
         // Non-hex characters
-        assert!(PushToken::parse(PushPlatform::Apns, &format!("{}zz", "ab".repeat(31))).is_err());
+        assert!(ApnsToken::parse(&format!("{}zz", "ab".repeat(31))).is_err());
     }
 }

@@ -303,7 +303,7 @@ impl PushProvider for GatedPushProvider {
 }
 
 /// Runs one pass of the worker. A pass that waits for a permit instead of returning is a failure.
-async fn process_due_jobs(worker: &PushNotificationWorker, invalid_token_tx: &mpsc::Sender<String>) {
+async fn process_due_jobs(worker: &PushNotificationWorker, invalid_token_tx: &mpsc::Sender<(uuid::Uuid, String)>) {
     tokio::time::timeout(Duration::from_secs(5), worker.process_due_jobs(invalid_token_tx.clone()))
         .await
         .expect("process_due_jobs blocked waiting for a permit")

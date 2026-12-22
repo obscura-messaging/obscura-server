@@ -38,8 +38,8 @@ impl PushTokenService {
     ///
     /// # Errors
     /// Returns an error if the database deletion fails.
-    pub async fn delete_tokens_batch(&self, tokens: &[String]) -> Result<()> {
+    pub async fn delete_tokens_batch(&self, entries: &[(Uuid, String)]) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
-        self.repo.delete_tokens_batch(&mut conn, tokens).await
+        self.repo.delete_tokens_batch(&mut conn, entries).await
     }
 }

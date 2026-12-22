@@ -67,16 +67,24 @@ impl PushTokenRepository {
             .collect()
     }
 
-    /// Deletes a batch of push tokens.
+    /// Deletes a batch of push tokens matching both `device_id` and `token`.
     ///
     /// # Errors
     /// Returns a database error if the deletion fails.
-    #[tracing::instrument(level = "debug", skip(self, conn), err)]
-    pub async fn delete_tokens_batch(&self, conn: &mut PgConnection, tokens: &[String]) -> Result<()> {
-        if tokens.is_empty() {
+    #[tracing::instrument(level = "debug", skip(self, conn, entries), err)]
+    pub async fn delete_tokens_batch(&self, conn: &mut PgConnection, entries: &[(Uuid, String)]) -> Result<()> {
+        if entries.is_empty() {
             return Ok(());
         }
-        sqlx::query("DELETE FROM push_tokens WHERE token = ANY($1)").bind(tokens).execute(conn).await?;
+        let device_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
+        let tokens: Vec<&str> = entries.iter().map(|(_, token)| token.as_str()).collect();
+        sqlx::query(
+            "DELETE FROM push_tokens WHERE (device_id, token) IN (SELECT * FROM UNNEST($1::uuid[], $2::text[]))",
+        )
+        .bind(&device_ids)
+        .bind(&tokens)
+        .execute(conn)
+        .await?;
         Ok(())
     }
 }

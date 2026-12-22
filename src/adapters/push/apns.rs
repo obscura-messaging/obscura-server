@@ -1,7 +1,6 @@
-use crate::adapters::push::{PushError, PushProvider};
+use crate::adapters::push::PushError;
 use crate::config::ApnsCredentials;
-use crate::domain::device::PushToken;
-use async_trait::async_trait;
+use crate::domain::device::ApnsToken;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -177,11 +176,14 @@ impl ApnsPushProvider {
     }
 
     /// Sends a push notification to a single APNs device token.
-    #[tracing::instrument(level = "debug", skip(self, device_token), err)]
-    async fn send_apns_message(&self, device_token: &str) -> Result<(), PushError> {
+    ///
+    /// # Errors
+    /// Returns `PushError::Unregistered` if the token is invalid and should be deleted.
+    #[tracing::instrument(level = "debug", skip(self, token), err)]
+    pub async fn send_apns(&self, token: &ApnsToken) -> Result<(), PushError> {
         let now = now_secs();
         let jwt = self.get_provider_jwt(now).await?;
-        let url = format!("{}/3/device/{device_token}", self.base_url);
+        let url = format!("{}/3/device/{}", self.base_url, token.as_str());
         let expiration = now.saturating_add(self.ttl_secs).to_string();
 
         let resp = self
@@ -232,18 +234,9 @@ fn classify_error(status: reqwest::StatusCode, reason: Option<&str>, body: &str)
     PushError::Other(anyhow::anyhow!("APNs request failed with HTTP {status}: {body}"))
 }
 
-#[async_trait]
-impl PushProvider for ApnsPushProvider {
-    #[tracing::instrument(level = "debug", skip(self, target), err)]
-    async fn send_push(&self, target: &PushToken) -> Result<(), PushError> {
-        self.send_apns_message(target.as_str()).await
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::domain::device::PushPlatform;
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::Path;
@@ -273,11 +266,11 @@ ixIN3U0IdObswpb7ENnDTZ0q/Y8mZQRLa4kU4TdJsDELww+yRt3XCskNig==\n\
         iat: u64,
     }
 
-    fn apns_token() -> PushToken {
-        PushToken::parse(PushPlatform::Apns, &"ab".repeat(32)).unwrap()
+    fn apns_token() -> ApnsToken {
+        ApnsToken::parse(&"ab".repeat(32)).unwrap()
     }
 
-    fn mock_provider(base_url: &str) -> ApnsPushProvider {
+    pub(in crate::adapters::push) fn mock_provider(base_url: &str) -> ApnsPushProvider {
         ApnsPushProvider {
             key_id: "KEY1234567".to_string(),
             team_id: "TEAM123456".to_string(),
@@ -380,7 +373,7 @@ ixIN3U0IdObswpb7ENnDTZ0q/Y8mZQRLa4kU4TdJsDELww+yRt3XCskNig==\n\
 
         let provider = mock_provider(&format!("http://{addr}"));
         let token = apns_token();
-        provider.send_push(&token).await.unwrap();
+        provider.send_apns(&token).await.unwrap();
 
         let guard = captured.lock().await;
         assert_eq!(guard.token_path, token.as_str());
@@ -412,48 +405,48 @@ ixIN3U0IdObswpb7ENnDTZ0q/Y8mZQRLa4kU4TdJsDELww+yRt3XCskNig==\n\
     // ── Response mapping tests ───────────────────────────────────────────
 
     #[tokio::test]
-    async fn send_push_200_returns_ok() {
+    async fn send_apns_200_returns_ok() {
         let url = start_mock_apns(StatusCode::OK, "").await;
         let provider = mock_provider(&url);
-        assert!(provider.send_push(&apns_token()).await.is_ok());
+        assert!(provider.send_apns(&apns_token()).await.is_ok());
     }
 
     #[tokio::test]
-    async fn send_push_410_returns_unregistered() {
+    async fn send_apns_410_returns_unregistered() {
         let url = start_mock_apns(StatusCode::GONE, r#"{"reason":"Unregistered","timestamp":123456}"#).await;
         let provider = mock_provider(&url);
-        assert!(matches!(provider.send_push(&apns_token()).await, Err(PushError::Unregistered)));
+        assert!(matches!(provider.send_apns(&apns_token()).await, Err(PushError::Unregistered)));
     }
 
     #[tokio::test]
-    async fn send_push_400_token_errors_return_unregistered() {
+    async fn send_apns_400_token_errors_return_unregistered() {
         for reason in ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"] {
             let body: &'static str = Box::leak(format!(r#"{{"reason":"{reason}"}}"#).into_boxed_str());
             let url = start_mock_apns(StatusCode::BAD_REQUEST, body).await;
             let provider = mock_provider(&url);
             assert!(
-                matches!(provider.send_push(&apns_token()).await, Err(PushError::Unregistered)),
+                matches!(provider.send_apns(&apns_token()).await, Err(PushError::Unregistered)),
                 "Expected Unregistered for 400 {reason}"
             );
         }
     }
 
     #[tokio::test]
-    async fn send_push_400_other_reason_returns_other() {
+    async fn send_apns_400_other_reason_returns_other() {
         let url = start_mock_apns(StatusCode::BAD_REQUEST, r#"{"reason":"PayloadTooLarge"}"#).await;
         let provider = mock_provider(&url);
-        assert!(matches!(provider.send_push(&apns_token()).await, Err(PushError::Other(_))));
+        assert!(matches!(provider.send_apns(&apns_token()).await, Err(PushError::Other(_))));
     }
 
     #[tokio::test]
-    async fn send_push_429_returns_quota_exceeded() {
+    async fn send_apns_429_returns_quota_exceeded() {
         let url = start_mock_apns(StatusCode::TOO_MANY_REQUESTS, r#"{"reason":"TooManyRequests"}"#).await;
         let provider = mock_provider(&url);
-        assert!(matches!(provider.send_push(&apns_token()).await, Err(PushError::QuotaExceeded)));
+        assert!(matches!(provider.send_apns(&apns_token()).await, Err(PushError::QuotaExceeded)));
     }
 
     #[tokio::test]
-    async fn send_push_403_expired_provider_token_invalidates_cache() {
+    async fn send_apns_403_expired_provider_token_invalidates_cache() {
         let url = start_mock_apns(StatusCode::FORBIDDEN, r#"{"reason":"ExpiredProviderToken"}"#).await;
         let provider = mock_provider(&url);
 
@@ -463,7 +456,7 @@ ixIN3U0IdObswpb7ENnDTZ0q/Y8mZQRLa4kU4TdJsDELww+yRt3XCskNig==\n\
             *cache = Some(CachedJwt { token: "cached_jwt".to_string(), issued_at: now_secs() });
         }
 
-        let res = provider.send_push(&apns_token()).await;
+        let res = provider.send_apns(&apns_token()).await;
         assert!(matches!(res, Err(PushError::Other(_))));
         assert!(provider.token_cache.read().await.is_none(), "Cache must be invalidated on ExpiredProviderToken");
     }
