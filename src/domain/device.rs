@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -47,10 +48,10 @@ impl PushPlatform {
     }
 }
 
-impl TryFrom<&str> for PushPlatform {
-    type Error = String;
+impl FromStr for PushPlatform {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "fcm" => Ok(Self::Fcm),
             "apns" => Ok(Self::Apns),
@@ -186,10 +187,10 @@ mod tests {
     fn push_platform_round_trip() {
         assert_eq!(PushPlatform::Fcm.as_str(), "fcm");
         assert_eq!(PushPlatform::Apns.as_str(), "apns");
-        assert_eq!(PushPlatform::try_from("fcm"), Ok(PushPlatform::Fcm));
-        assert_eq!(PushPlatform::try_from("apns"), Ok(PushPlatform::Apns));
-        assert!(PushPlatform::try_from("FCM").is_err());
-        assert!(PushPlatform::try_from("webpush").is_err());
+        assert_eq!("fcm".parse::<PushPlatform>(), Ok(PushPlatform::Fcm));
+        assert_eq!("apns".parse::<PushPlatform>(), Ok(PushPlatform::Apns));
+        assert!("FCM".parse::<PushPlatform>().is_err());
+        assert!("webpush".parse::<PushPlatform>().is_err());
     }
 
     #[test]

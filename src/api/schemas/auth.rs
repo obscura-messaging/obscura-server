@@ -28,6 +28,51 @@ impl RegistrationRequest {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    pub device_id: uuid::Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetAccountRequest {
+    pub username: String,
+    pub password: String,
+    #[serde(flatten)]
+    pub device: DeviceKeyPayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthResponse {
+    pub token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+    pub user_id: String,
+    pub device_id: String,
+}
+
+impl From<AuthSession> for AuthResponse {
+    fn from(session: AuthSession) -> Self {
+        Self {
+            token: session.token,
+            refresh_token: session.refresh_token,
+            expires_at: session.expires_at,
+            user_id: session.user_id.to_string(),
+            device_id: session.device_id.to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,50 +147,5 @@ mod tests {
             res.expect_err("Username too long should fail"),
             "Username must be between 3 and 50 characters and can only contain letters, numbers, and underscores"
         );
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginRequest {
-    pub username: String,
-    pub password: String,
-    pub device_id: uuid::Uuid,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResetAccountRequest {
-    pub username: String,
-    pub password: String,
-    #[serde(flatten)]
-    pub device: DeviceKeyPayload,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RefreshRequest {
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthResponse {
-    pub token: String,
-    pub refresh_token: String,
-    pub expires_at: i64,
-    pub user_id: String,
-    pub device_id: String,
-}
-
-impl From<AuthSession> for AuthResponse {
-    fn from(session: AuthSession) -> Self {
-        Self {
-            token: session.token,
-            refresh_token: session.refresh_token,
-            expires_at: session.expires_at,
-            user_id: session.user_id.to_string(),
-            device_id: session.device_id.to_string(),
-        }
     }
 }

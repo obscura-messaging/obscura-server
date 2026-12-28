@@ -174,6 +174,50 @@ impl TryFrom<PreKeyUploadRequest> for keys::PreKeyUpload {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreKeyBundleListResponse {
+    pub bundles: Vec<PreKeyBundleResponse>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreKeyBundleResponse {
+    pub device_id: String,
+    pub registration_id: i32,
+    pub identity_key: PublicKey,
+    pub signed_pre_key: SignedPreKey,
+    pub kyber_pre_key: KyberPreKey,
+    pub one_time_pre_key: Option<OneTimePreKey>,
+}
+
+impl From<keys::PreKeyBundle> for PreKeyBundleResponse {
+    fn from(b: keys::PreKeyBundle) -> Self {
+        Self {
+            device_id: b.device_id.to_string(),
+            registration_id: b.registration_id,
+            identity_key: b.identity_key.into(),
+            signed_pre_key: b.signed_pre_key.into(),
+            kyber_pre_key: b.kyber_pre_key.into(),
+            one_time_pre_key: b.one_time_pre_key.map(Into::into),
+        }
+    }
+}
+
+/// `GET /v1/keys`: the authenticated device's remaining one-time pre-keys, as Signal's `PreKeyCount`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreKeyCountResponse {
+    pub one_time_pre_key_count: u32,
+    pub kyber_pre_key_count: u32,
+}
+
+impl From<keys::PreKeyCounts> for PreKeyCountResponse {
+    fn from(counts: keys::PreKeyCounts) -> Self {
+        Self { one_time_pre_key_count: counts.one_time, kyber_pre_key_count: counts.kyber }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,49 +341,5 @@ mod tests {
         });
         let err = serde_json::from_value::<DevicePreKeysRequest>(json).expect_err("last resort key is required");
         assert!(err.to_string().contains("lastResortKyberPreKey"), "{err}");
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreKeyBundleListResponse {
-    pub bundles: Vec<PreKeyBundleResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreKeyBundleResponse {
-    pub device_id: String,
-    pub registration_id: i32,
-    pub identity_key: PublicKey,
-    pub signed_pre_key: SignedPreKey,
-    pub kyber_pre_key: KyberPreKey,
-    pub one_time_pre_key: Option<OneTimePreKey>,
-}
-
-impl From<keys::PreKeyBundle> for PreKeyBundleResponse {
-    fn from(b: keys::PreKeyBundle) -> Self {
-        Self {
-            device_id: b.device_id.to_string(),
-            registration_id: b.registration_id,
-            identity_key: b.identity_key.into(),
-            signed_pre_key: b.signed_pre_key.into(),
-            kyber_pre_key: b.kyber_pre_key.into(),
-            one_time_pre_key: b.one_time_pre_key.map(Into::into),
-        }
-    }
-}
-
-/// `GET /v1/keys`: the authenticated device's remaining one-time pre-keys, as Signal's `PreKeyCount`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreKeyCountResponse {
-    pub one_time_pre_key_count: u32,
-    pub kyber_pre_key_count: u32,
-}
-
-impl From<keys::PreKeyCounts> for PreKeyCountResponse {
-    fn from(counts: keys::PreKeyCounts) -> Self {
-        Self { one_time_pre_key_count: counts.one_time, kyber_pre_key_count: counts.kyber }
     }
 }
