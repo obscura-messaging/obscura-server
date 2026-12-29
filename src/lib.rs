@@ -333,7 +333,7 @@ pub fn setup_panic_hook() {
         let payload = panic_info.payload();
         let msg = payload
             .downcast_ref::<&str>()
-            .map_or_else(|| payload.downcast_ref::<String>().map_or_else(|| "Box<Any>", String::as_str), |s| *s);
+            .map_or_else(|| payload.downcast_ref::<String>().map_or("Box<Any>", String::as_str), |s| *s);
 
         let location = panic_info.location().map_or_else(
             || "unknown".to_string(),
