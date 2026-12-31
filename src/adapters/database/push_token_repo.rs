@@ -54,7 +54,7 @@ impl PushTokenRepository {
 
         rows.into_iter()
             .map(|(device_id, raw_token, raw_platform)| {
-                let platform = PushPlatform::try_from(raw_platform.as_str()).map_err(|e| {
+                let platform = raw_platform.parse::<PushPlatform>().map_err(|e| {
                     tracing::error!(%device_id, error = %e, "Invalid push platform stored in database");
                     AppError::Internal
                 })?;
